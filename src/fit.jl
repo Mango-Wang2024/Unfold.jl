@@ -154,6 +154,32 @@ end
 
 
 
+"""
+    prepare_solver_matrix(forms::AbstractVector{<:FormulaTerm}, X)
+    prepare_solver_matrix(term, X, forms)
+
+Hook that lets formula terms change the matrix handed to the solver, e.g. by
+wrapping it in a type that carries extra information for a custom `solver_default` method.
+
+`fit!` calls it once, right before the solver. `modelmatrix(uf)` is unaffected.
+Every term of every formula is visited (including terms inside a `TimeExpandedTerm`).
+By default, `X` is returned unchanged.
+
+Packages extend the three-argument method for their own term type, for example
+`Unfold.prepare_solver_matrix(::MyTerm, X::AbstractMatrix, forms) = MyAdapter(X, forms)`.
+"""
+function prepare_solver_matrix(forms::AbstractVector{<:FormulaTerm}, X)
+    for f in forms
+        X = prepare_solver_matrix(StatsModels.collect_matrix_terms(f.rhs), X, forms)
+    end
+    return X
+end
+prepare_solver_matrix(term, X, forms) = X
+prepare_solver_matrix(t::StatsModels.MatrixTerm, X, forms) =
+    foldl((X, s) -> prepare_solver_matrix(s, X, forms), t.terms; init = X)
+prepare_solver_matrix(t::TimeExpandedTerm, X, forms) =
+    prepare_solver_matrix(t.term, X, forms)
+
 # main fitting function
 function StatsModels.fit!(
     uf::UnfoldModel{T},
@@ -185,7 +211,8 @@ function StatsModels.fit!(
             # to do the same for the data, but data and designmatrix dont know much about each other.
             # Thus we use parentindices() to get the original indices of the @view events[...] from desigmatrix.jl
             @debug typeof(X) typeof(events(d)[m])
-            push!(modelfits, solver(X[m], @view data[:, :, parentindices(events(d)[m])[1]]))
+            Xm = prepare_solver_matrix([formulas(uf)[m]], X[m])
+            push!(modelfits, solver(Xm, @view data[:, :, parentindices(events(d)[m])[1]]))
         end
 
         _modelfits = typeof(modelfits[1])[modelfits...]
@@ -201,6 +228,7 @@ function StatsModels.fit!(
 
 
     X, data = equalize_size(X, data)
+    X = prepare_solver_matrix(formulas(uf), X)
     #    @debug typeof(uf.modelfit), typeof(T), typeof(X), typeof(data)
     uf.modelfit = solver(X, data)
     return uf
